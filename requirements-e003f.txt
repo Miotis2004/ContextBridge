@@ -1,0 +1,3 @@
+-r requirements-e003e.txt
+tiktoken==0.14.0
+xgrammar==0.2.9

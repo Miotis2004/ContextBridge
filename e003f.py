@@ -2,6 +2,7 @@
 import argparse
 from contextlib import redirect_stdout
 import hashlib
+from importlib import import_module, metadata
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,20 @@ def verify_checkpoint(path):
     return len(found)
 
 
+def checkpoint_dependencies():
+    versions = {}
+    errors = []
+    for package in ("tiktoken", "xgrammar"):
+        try:
+            import_module(package)
+            versions[package] = metadata.version(package)
+        except Exception as exc:
+            errors.append(f"{package}: {type(exc).__name__}: {exc}")
+    if errors:
+        raise ImportError("Check requirements-e003f.txt. " + " | ".join(errors))
+    return versions
+
+
 def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False):
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     report = dict(experiment="E003F", model=NAME, status="failed", max_tokens=limit,
@@ -53,6 +68,9 @@ def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False):
                 raise ValueError(check.get("error", "Config check failed"))
             if not any(path.glob("*.safetensors")):
                 raise ValueError("Missing local weights")
+            if allow_pinned_code:
+                report["stage"] = "checkpoint_dependencies"
+                report["checkpoint_dependencies"] = checkpoint_dependencies()
             report["stage"] = "imports"
             import mlx.core as mx
             from mlx_vlm import load, generate
