@@ -49,7 +49,24 @@ def checkpoint_dependencies():
     return versions
 
 
-def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False):
+def inventory(parameters):
+    """Logical tensor sizes only. Never evaluate lazy arrays."""
+    from e003d import classify
+    groups = {}
+    tables = []
+    for name, array in parameters:
+        kind = classify(name.rsplit(".", 1)[0])
+        groups[kind] = groups.get(kind, 0) + array.nbytes
+        if kind == "ngram":
+            tables.append(dict(name=name, shape=list(array.shape), dtype=str(array.dtype),
+                               logical_bytes=array.nbytes))
+    if not groups:
+        raise ValueError("No model parameters found")
+    return dict(logical_bytes=sum(groups.values()), by_component_bytes=groups,
+                ngram_parameters=tables)
+
+
+def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False, inspect_only=False):
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     report = dict(experiment="E003F", model=NAME, status="failed", max_tokens=limit,
                   memory=[], stage="preflight")
@@ -88,6 +105,13 @@ def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False):
             report["stage"] = "lazy_load"
             model, processor = load(str(path), lazy=True, trust_remote_code=allow_pinned_code)
             mark("after_lazy_load")
+            if inspect_only:
+                from mlx.utils import tree_flatten
+                report["stage"] = "inventory"
+                report["parameters"] = inventory(tree_flatten(model.parameters()))
+                mark("after_inventory")
+                report.update(status="inspected", stage="complete")
+                return report
             report["stage"] = "format"
             formatted = apply_chat_template(processor, json.loads(config.read_text()),
                                             prompt, num_images=0)
@@ -104,6 +128,11 @@ def infer(prompt, limit=32, root=MODELS, *, allow_pinned_code=False):
                 raise ValueError("Empty completion")
             report.update(stage="complete", status="generated")
     except Exception as exc:
+        if report["stage"] == "generate":
+            try:
+                mark("generate_failed")
+            except Exception as diagnostic:
+                report["memory_error"] = str(diagnostic)
         report["error"] = f"{type(exc).__name__}: {exc}"
     return report
 
@@ -113,8 +142,10 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=MODELS)
     parser.add_argument("--allow-pinned-code", action="store_true",
                         help="Execute checkpoint Python after code and config hash checks")
+    parser.add_argument("--inspect-only", action="store_true",
+                        help="Inventory lazy parameters without generation or explicit evaluation")
     args = parser.parse_args()
     result = infer("Reply with the single word READY.", root=args.root,
-                   allow_pinned_code=args.allow_pinned_code)
+                   allow_pinned_code=args.allow_pinned_code, inspect_only=args.inspect_only)
     print(json.dumps(result, indent=2))
-    raise SystemExit(int(result["status"] != "generated"))
+    raise SystemExit(int(result["status"] not in ("generated", "inspected")))
